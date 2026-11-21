@@ -33,6 +33,11 @@ export function isSupportedEngine(engine: string): engine is EngineName {
 }
 
 /** 引擎金鑰一律來自環境變數。 */
+/** Azure region 名稱只允許小寫英數（例如 eastasia），避免把金鑰送到任意主機。 */
+export function isValidAzureRegion(region: unknown): region is string {
+  return typeof region === 'string' && /^[a-z0-9]{2,32}$/.test(region)
+}
+
 export function getEngineEnvConfig(engine: string): { key: string | null; region?: string | null } {
   switch (engine) {
     case 'openai':
@@ -90,7 +95,8 @@ export function buildProviders(req: OrchestratorRequest): TtsProvider[] {
     new EngineTtsProvider({
       engine: req.engine,
       apiKey: byok ? req.apiKey!.trim() : env.key,
-      region: req.region ?? env.region,
+      // 用戶端指定的 region 只在 BYOK 時採用，且必須是 Azure region 格式；伺服器金鑰一律用環境變數的 region
+      region: byok && isValidAzureRegion(req.region) ? req.region : env.region,
       resolveVoice: resolveEngineVoice,
       synthesizeFn: req.synthesizeFn,
     }),

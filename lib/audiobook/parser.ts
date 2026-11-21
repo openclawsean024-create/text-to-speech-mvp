@@ -18,18 +18,34 @@ import { MAX_FILE_BYTES } from './types'
  * Splits a block of plain text into chapters using common heading markers.
  * Used after EPUB/PDF extraction strips HTML to give a uniform interface.
  */
+const CJK_HEADING = /^第[一二三四五六七八九十百千零〇\d０-９]+(?:章|回|节|節)/
+const EN_HEADING = /^chapter\s+(?:\d+|[ivxlc]+)(?=[\s:：.．\-—]|$)/i
+/** 章標題後可接的分隔字元（含全形標點）。 */
+const HEADING_SEPARATOR = /^[\s:：.．、,，\-—　]/
+/** 「第N章」後直接接標題文字（例：第1章風起）時，整行最多這麼長才視為標題，避免把以「第三回合…」開頭的內文當成章名。 */
+const MAX_UNSEPARATED_HEADING_CHARS = 30
+
+/**
+ * 是否為章節標題行：
+ *   - 第N章／第N回／第N節（N 可為中文數字、半形或全形數字），後面接空白、全形或半形冒號、頓號等分隔，
+ *     或直接接短標題（整行 ≤ 30 字）。
+ *   - Chapter N／Chapter IV（不分大小寫），後面接空白、冒號、句點或行尾。
+ * \b 在中日韓字元旁無效，所以不用 \b。
+ */
+export function isChapterHeading(line: string): boolean {
+  const trimmed = line.trim()
+  if (EN_HEADING.test(trimmed)) return true
+  const m = CJK_HEADING.exec(trimmed)
+  if (!m) return false
+  const rest = trimmed.slice(m[0].length)
+  return rest === '' || HEADING_SEPARATOR.test(rest) || Array.from(trimmed).length <= MAX_UNSEPARATED_HEADING_CHARS
+}
+
 export function parsePlainText(text: string, _bookTitle: string): Chapter[] {
   const cleaned = sanitizeChapterText(text)
   if (!cleaned) return []
 
-  // Recognised heading patterns (case-insensitive):
-  //   第N章 / 第N回
-  //   Chapter N / CHAPTER N
-  // NOTE: \b doesn't work around CJK chars (they're non-word), so we use
-  // a non-capturing lookahead for whitespace, punctuation, or end-of-line.
-  const headingRe =
-    /^\s*(?:第[一二三四五六七八九十百千零〇\d]+(?:章|回|节|節)|chapter\s+\d+|chapter\s+[ivx]+)(?=\s|:|$)/im
-
+  // Recognised heading patterns: see isChapterHeading()
   const lines = cleaned.split(/\n+/)
   const chapters: Chapter[] = []
   let buffer: string[] = []
@@ -50,7 +66,7 @@ export function parsePlainText(text: string, _bookTitle: string): Chapter[] {
   for (const rawLine of lines) {
     const line = rawLine.trim()
     if (!line) continue
-    if (headingRe.test(line)) {
+    if (isChapterHeading(line)) {
       flush()
       currentTitle = line
     } else {

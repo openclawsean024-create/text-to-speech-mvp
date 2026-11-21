@@ -9,6 +9,8 @@ import { summarizeJob } from '@/lib/audiobook/jobs'
 import { AudiobookRequestError, mockMaxChars, startAudiobookConversion } from '@/lib/audiobook/service'
 import { identityUserId } from '@/lib/identity'
 import { lexiconTransformer } from '@/lib/lexicon'
+import { getQuotaStatus, quotaExceededBody } from '@/lib/billing/usage'
+import { resolveServerPlan } from '@/lib/billing/plans'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -53,11 +55,18 @@ async function readUpload(req: NextRequest): Promise<UploadFields> {
   // JSON：{ rightsConfirmed: true, filename, text | contentBase64, title?, voice?, speed?, engine? }
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   let buffer: Buffer | null = null
-  if (typeof body.contentBase64 === 'string') buffer = Buffer.from(body.contentBase64, 'base64')
-  else if (typeof body.text === 'string') buffer = Buffer.from(body.text, 'utf8')
+  // 解碼前先以 base64 長度估算大小，超過上限就不解碼
+  let declaredSize = 0
+  if (typeof body.contentBase64 === 'string') {
+    declaredSize = Math.floor((body.contentBase64.length * 3) / 4)
+    if (declaredSize <= MAX_FILE_BYTES) buffer = Buffer.from(body.contentBase64, 'base64')
+  } else if (typeof body.text === 'string') {
+    buffer = Buffer.from(body.text, 'utf8')
+    declaredSize = buffer.length
+  }
   return {
     buffer,
-    declaredSize: buffer?.length ?? 0,
+    declaredSize: buffer?.length ?? declaredSize,
     filename: str(body.filename) ?? (typeof body.text === 'string' ? 'upload.txt' : ''),
     rightsConfirmed: body.rightsConfirmed,
     title: str(body.title),
@@ -79,6 +88,22 @@ export async function POST(req: NextRequest) {
   const denied = authorizeOwner(identity, {})
   if (identity.kind === 'anonymous' && denied.allowed === false) {
     return NextResponse.json({ error: denied.error, code: denied.code }, { status: denied.status })
+  }
+
+  // 解析（PDF／EPUB 可能很耗 CPU 與記憶體）之前先做便宜的檢查：
+  // M1 只開放測試模式；本月額度已用完時不解析。
+  if (!isMockTtsMode()) {
+    return NextResponse.json(
+      { error: '有聲書轉換在 M1 僅支援測試模式（TTS_PROVIDER=mock）；正式引擎的整本轉換將於 M2 開放。', code: 'AUDIOBOOK_MOCK_ONLY' },
+      { status: 503 },
+    )
+  }
+  const ownerId = identityUserId(identity)
+  if (ownerId) {
+    const quota = await getQuotaStatus(ownerId, await resolveServerPlan(identity))
+    if (quota.remaining !== null && quota.remaining <= 0) {
+      return NextResponse.json(quotaExceededBody(quota, 1), { status: 402 })
+    }
   }
 
   let upload: UploadFields

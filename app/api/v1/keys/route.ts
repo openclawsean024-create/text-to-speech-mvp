@@ -6,6 +6,9 @@ import { resolveServerPlan, planCovers } from '@/lib/billing/plans'
 
 export const dynamic = 'force-dynamic'
 
+/** 每位擁有者可同時持有的有效 API key 數。 */
+const MAX_ACTIVE_KEYS_PER_OWNER = 5
+
 interface KeyCreateBody {
   tier?: Tier
   label?: string
@@ -84,6 +87,15 @@ export async function POST(req: NextRequest) {
         requested_tier: tier,
       },
       { status: 403 },
+    )
+  }
+
+  // 每位擁有者的有效金鑰數上限（後製用量已依擁有者合計，這裡再限制金鑰數量）
+  const active = (await listApiKeys(ownerId)).filter((k) => !k.revokedAt && k.expiresAt > Date.now())
+  if (active.length >= MAX_ACTIVE_KEYS_PER_OWNER) {
+    return NextResponse.json(
+      { error: `每位使用者最多 ${MAX_ACTIVE_KEYS_PER_OWNER} 把有效 API key，請先撤銷不用的金鑰。`, code: 'KEY_LIMIT' },
+      { status: 409 },
     )
   }
 

@@ -25,6 +25,10 @@
 - 繁中發音校正詞庫 `lib/lexicon`、`/api/lexicon`，與 Whisper 詞彙表分開（AC-006）。
 - 使用者自有內容聲明（`rightsConfirmed`，版本與時間戳記隨工作保存）（AC-007）。
 
+### Security（2026-11-22 子代理審查後）
+- NewebPay 通知改驗 TradeSha、訂單綁定伺服器端、防重放、Email 驗證；Azure region 不再採信用戶端值；API key 等級隨擁有者訂閱降級、用量依擁有者合計、每人 5 把上限；正式環境不退回 demo 身分；詞庫替代讀法限 4 倍長度；有聲書解析前先檢查模式與額度。
+- 章節標題（全形標點）、英文切句、VTT 跳脫、EPUB 書名誤當章名等正確性修正。
+
 ### Removed
 - `package-lock.json`（只保留 `pnpm-lock.yaml`）。
 - 首頁與控制台的用戶端方案選擇器；定價頁寫死的價格。

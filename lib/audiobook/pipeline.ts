@@ -29,7 +29,35 @@ import { NARRATOR, type Chapter, type ParsedBook, type Speaker } from './types'
 /** 單一合成片段的字數上限（依句末標點切分後再合併到不超過此長度）。 */
 export const DEFAULT_MAX_SEGMENT_CHARS = 120
 
-const SENTENCE_END = /(?<=[。！？!?；;…])/u
+/** 句末：中日文與半形標點；英文句點只在後面接空白時才算（避免切斷 3.14、e.g 之類）。 */
+const SENTENCE_END = /(?<=[。！？!?；;…])|(?<=\.)(?=\s)/u
+const CJK_CHAR = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/u
+
+/** 合併兩段文字：兩側都是中日韓字元時直接相接，否則以一個空白分隔（避免 "Hi!There"）。 */
+function joinText(a: string, b: string): string {
+  const last = Array.from(a).at(-1) ?? ''
+  const first = Array.from(b)[0] ?? ''
+  return CJK_CHAR.test(last) && CJK_CHAR.test(first) ? a + b : `${a} ${b}`
+}
+
+/** 超長句子硬切；切點優先選在視窗後段的空白，避免切斷英文單字。 */
+function hardSplit(sentence: string, limit: number): string[] {
+  const chars = Array.from(sentence)
+  const out: string[] = []
+  let i = 0
+  while (i < chars.length) {
+    let end = Math.min(i + limit, chars.length)
+    if (end < chars.length) {
+      const window = chars.slice(i, end)
+      const space = window.lastIndexOf(' ')
+      if (space >= Math.floor(limit * 0.6)) end = i + space
+    }
+    const piece = chars.slice(i, end).join('').trim()
+    if (piece) out.push(piece)
+    i = end
+  }
+  return out
+}
 
 /**
  * 把章節內文切成合成片段：先依句末標點切句，再把相鄰句子合併到不超過 `maxChars`；
@@ -42,12 +70,8 @@ export function splitIntoSegments(text: string, maxChars: number = DEFAULT_MAX_S
     for (const part of line.split(SENTENCE_END)) {
       const sentence = part.trim()
       if (!sentence) continue
-      if (sentence.length <= limit) {
-        sentences.push(sentence)
-      } else {
-        const chars = Array.from(sentence)
-        for (let i = 0; i < chars.length; i += limit) sentences.push(chars.slice(i, i + limit).join(''))
-      }
+      if (sentence.length <= limit) sentences.push(sentence)
+      else sentences.push(...hardSplit(sentence, limit))
     }
   }
 
@@ -55,7 +79,7 @@ export function splitIntoSegments(text: string, maxChars: number = DEFAULT_MAX_S
   let current = ''
   for (const sentence of sentences) {
     if (!current) current = sentence
-    else if (current.length + sentence.length <= limit) current += sentence
+    else if (joinText(current, sentence).length <= limit) current = joinText(current, sentence)
     else {
       segments.push(current)
       current = sentence

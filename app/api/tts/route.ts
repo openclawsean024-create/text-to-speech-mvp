@@ -10,8 +10,7 @@ import {
   SUPPORTED_ENGINES,
   getEngineEnvConfig,
   isSupportedEngine,
-  synthesizeLongText,
-} from '@/lib/tts/synthesis'
+  synthesizeLongText, isValidAzureRegion } from '@/lib/tts/synthesis'
 
 /**
  * 單段／長文字轉語音（FR-001、FR-003）。
@@ -64,7 +63,8 @@ export async function POST(req: NextRequest) {
     const mock = isMockTtsMode()
     const envCfg = getEngineEnvConfig(engine)
     const byokKey = typeof bodyApiKey === 'string' ? bodyApiKey.trim() : ''
-    const resolvedRegion = (typeof region === 'string' && region.trim()) || envCfg.region || undefined
+    // 用戶端 region 只在 BYOK 時採用且需符合格式；使用伺服器金鑰時一律用環境變數的 region
+    const resolvedRegion = (byokKey && isValidAzureRegion(region) ? region : envCfg.region) || undefined
 
     if (!mock && !byokKey && !envCfg.key) {
       return NextResponse.json(

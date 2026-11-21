@@ -70,6 +70,11 @@ export function buildSrt(cues: SubtitleCue[]): string {
     .join('\n')
 }
 
+/** WebVTT cue 內的 &、<、> 必須跳脫，否則播放器會當成標籤或解析失敗。 */
+function escapeVtt(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
 /**
  * WebVTT subtitle format.
  */
@@ -78,7 +83,7 @@ export function buildVtt(cues: SubtitleCue[]): string {
   const body = cues
     .map(
       (c) =>
-        `${c.index}\n${fmtVttTime(c.startMs)} --> ${fmtVttTime(c.endMs)}\n<v ${c.speaker}>${c.text}</v>\n`
+        `${c.index}\n${fmtVttTime(c.startMs)} --> ${fmtVttTime(c.endMs)}\n<v ${escapeVtt(c.speaker)}>${escapeVtt(c.text)}</v>\n`
     )
     .join('\n')
   return header + body

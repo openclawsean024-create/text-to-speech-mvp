@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { effectiveApiKeyTier } from '@/lib/identity'
 import { auth } from '@clerk/nextjs/server'
 import {
   createJob,
@@ -8,6 +9,7 @@ import {
   getJob,
   incrementApiKeyUsage,
   getApiKeyUsage,
+  ownerUsageId,
 } from '@/lib/jobs'
 import { findApiKey, extractBearer, checkApiRateLimit, TIER_LIMITS } from '@/lib/api-keys'
 import { transcribe } from '@/lib/whisper'
@@ -164,6 +166,7 @@ async function runPipeline(jobId: string) {
     // 6. Track API key usage (if applicable)
     if (job.apiKeyId) {
       await incrementApiKeyUsage(job.apiKeyId, durationSec)
+      if (job.usageOwnerId) await incrementApiKeyUsage(ownerUsageId(job.usageOwnerId), durationSec)
     }
 
     // 7. Webhook delivery
@@ -220,6 +223,7 @@ export async function POST(req: NextRequest) {
   //   2. Web user: Clerk session
   let userId: string | null = null
   let apiKeyRecord: Awaited<ReturnType<typeof findApiKey>> = null
+  let apiKeyTier: keyof typeof TIER_LIMITS = 'free'
   const authHeader = req.headers.get('authorization')
   const bearer = extractBearer(authHeader)
 
@@ -228,8 +232,10 @@ export async function POST(req: NextRequest) {
     if (!apiKeyRecord) {
       return NextResponse.json({ error: 'Invalid or expired API key', code: 'INVALID_API_KEY' }, { status: 401 })
     }
+    // 等級取金鑰 tier 與擁有者目前訂閱的較低者
+    apiKeyTier = await effectiveApiKeyTier(apiKeyRecord)
     // Rate limit (1 req/sec by default)
-    const rps = TIER_LIMITS[apiKeyRecord.tier]?.rateLimitRps ?? 1
+    const rps = TIER_LIMITS[apiKeyTier]?.rateLimitRps ?? 1
     const rl = await checkApiRateLimit(apiKeyRecord.hashedKey, rps)
     if (!rl.allowed) {
       return NextResponse.json(
@@ -287,14 +293,15 @@ export async function POST(req: NextRequest) {
 
   // ── Check tier limits (API key path) ─────────────────────────
   if (apiKeyRecord) {
-    const tierCfg = TIER_LIMITS[apiKeyRecord.tier] || TIER_LIMITS.free
-    const usage = await getApiKeyUsage(apiKeyRecord.id)
+    const tierCfg = TIER_LIMITS[apiKeyTier] || TIER_LIMITS.free
+    // 用量依擁有者合計：同一人建立多把金鑰不會放大額度
+    const usage = await getApiKeyUsage(ownerUsageId(apiKeyRecord.ownerId))
     const newDuration = audio.length / 16000 // rough estimate from MP3 size
     if (usage.usedSec + newDuration > tierCfg.monthlyProdMin * 60) {
       return NextResponse.json(
         {
           error: 'Monthly quota exceeded',
-          tier: apiKeyRecord.tier,
+          tier: apiKeyTier,
           usedSec: usage.usedSec,
           limitSec: tierCfg.monthlyProdMin * 60,
         },
@@ -308,6 +315,7 @@ export async function POST(req: NextRequest) {
   const job = await createJob({
     userId,
     apiKeyId: apiKeyRecord?.id || null,
+    usageOwnerId: apiKeyRecord?.ownerId || null,
     audioKey,
     filename,
     mimeType,

@@ -99,6 +99,28 @@
 6. PR #1（`chore/prd-rebuild`）尚未合併，本分支包含其文件 commit。
 7. demo mode（未設定 Clerk）下所有訪客共用 `demo-user-001` 與其額度；正式上線前必須設定 Clerk。
 
+## 2026-11-22 子代理審查與修正
+
+兩個 Claude Code 子代理（安全、正確性）唯讀審查 `feat/m1`，確認後修正如下，回歸測試在 `tests/integration/security-review.test.ts`、`tests/unit/review-fixes.test.ts`、`tests/integration/newebpay.test.ts`。
+
+已修正：
+- NewebPay 通知：改驗 TradeSha（timing-safe）後才解密，驗章與解密失敗回同一錯誤（無 padding oracle）；只採信解密內容的 `Status === 'SUCCESS'`；結帳時把訂單存在伺服器端，通知只接受存在、商店代號與金額相符的訂單，升級對象與方案取自訂單；同一訂單只處理一次（防重放）；Email 驗證並 URL encode。
+- Azure `region`：使用伺服器金鑰時忽略用戶端 region；BYOK 也只接受 `^[a-z0-9]{2,32}$`（防止金鑰被送到任意主機）。
+- API key：可用等級取「金鑰 tier」與「擁有者目前訂閱」較低者；後製用量依擁有者合計；每人最多 5 把有效金鑰。
+- demo mode：`NODE_ENV` 或 `VERCEL_ENV` 為 production 時不再退回共用 demo 身分（fail closed），除非設定 `ALLOW_DEMO_MODE=1`。
+- 發音詞庫：替代讀法最多為原詞長度 4 倍，避免以原文計費卻放大合成量。
+- 有聲書：解析前先檢查測試模式與剩餘額度；base64 上傳先估大小再解碼。
+- 章節標題辨識支援全形冒號、頓號、全形數字與「第1章風起」；英文句點切句、合併保留空白、長句在空白處切開；VTT 跳脫 `& < >`；EPUB 頁面 `<title>` 與書名相同時不當章名。
+- 測試隔離：OpenAI SDK 使用的 node-fetch 也被攔截，並有測試證明。
+
+未修（低風險，列入 M2）：
+- 有聲書在合成以外的步驟失敗（例如 KV 寫入）時，已完成章節不保留、整筆退款。
+- 長文字跨片段降級時可能混用引擎，用量記在第一個引擎；預覽降級時傳 OpenAI 聲音代號給其他引擎。
+- 額度先加後退的瞬間，同時送出的小請求可能被誤判 402（不會超用）。
+- `pdf-parse` 1.1.1 內含舊版 pdf.js（CVE-2024-4367 範圍，文字擷取路徑應不受影響，未確認）。
+- ID3 目前只輸出資料摘要，未寫入二進位 ID3 frame（M2）。
+- NewebPay 通知格式依 MPG 2.0 文件（RespondType=JSON）實作，尚未經沙箱端到端驗證（M2）。
+
 ## 下一步（M2，不在本次範圍）
 
 私有物件儲存與背景佇列、正式引擎整本轉換、多角色配音、播放頁、NewebPay 沙箱端到端、詞庫管理 UI、BYOK 加密、SSRF 防護。

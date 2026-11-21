@@ -111,7 +111,9 @@ export function parseEpub(buffer: Buffer, fallbackTitle = 'Untitled'): ParsedBoo
     const xhtml = zip.readText(full)
     const text = xhtmlToText(xhtml)
     if (!text) continue
-    docs.push({ title: firstTagText(xhtml, 'h1|h2|h3') ?? firstTagText(xhtml, 'title'), text })
+    // <title> 常常每一頁都是書名；與書名相同時不當章名（避免每章重複朗讀並計費書名）
+    const pageTitle = firstTagText(xhtml, 'title')
+    docs.push({ title: firstTagText(xhtml, 'h1|h2|h3') ?? (pageTitle && pageTitle !== title ? pageTitle : null), text })
   }
 
   // 文件標題若同時是內文第一行，從內文移除以免重複朗讀

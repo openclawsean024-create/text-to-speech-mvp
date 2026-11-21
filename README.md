@@ -44,7 +44,7 @@ cp .env.example .env.local   # 只填自己的測試金鑰；不得 commit
 TTS_PROVIDER=mock pnpm dev   # http://localhost:3000，不呼叫付費引擎
 ```
 
-未設定 Clerk 時為 demo mode：所有訪客共用 `demo-user-001` 身分與額度，資料存在記憶體，重啟即消失。
+未設定 Clerk 時為 demo mode：所有訪客共用 `demo-user-001` 身分與額度，資料存在記憶體，重啟即消失。正式環境（`NODE_ENV` 或 `VERCEL_ENV` 為 production）不會退回 demo mode，未設定 Clerk 時一律視為未登入；本機 `pnpm start` 要試 demo mode 需設 `ALLOW_DEMO_MODE=1`。
 
 ## 驗證
 
@@ -65,7 +65,8 @@ TTS_PROVIDER=mock pnpm dev   # http://localhost:3000，不呼叫付費引擎
 | `TTS_PROVIDER` | `mock` 時強制測試模式 |
 | `TTS_FALLBACK_ORDER` | 選填；正式模式下跨引擎降級順序（逗號分隔，只納入伺服器有金鑰的引擎） |
 | `OPENAI_API_KEY`、`ELEVENLABS_API_KEY`、`KOKORO_API_KEY`、`AZURE_SPEECH_KEY`／`AZURE_SPEECH_REGION`、`GOOGLE_TTS_API_KEY` | TTS 引擎（正式模式） |
-| `CLERK_SECRET_KEY`、`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | 登入（未設定＝demo mode） |
+| `CLERK_SECRET_KEY`、`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | 登入（未設定＝demo mode，僅限非正式環境） |
+| `ALLOW_DEMO_MODE` | `1` 時正式環境也允許 demo mode（只供本機試跑） |
 | `KV_REST_API_URL`、`KV_REST_API_TOKEN` | Vercel KV（未設定＝記憶體後備） |
 | `BILLING_PLANS_JSON` | 覆寫方案設定 |
 | `NEWEBPAY_MERCHANT_ID`、`NEWEBPAY_HASH_KEY`、`NEWEBPAY_HASH_IV` | NewebPay（M1 只允許測試模式） |

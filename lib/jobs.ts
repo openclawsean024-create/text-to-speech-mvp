@@ -118,6 +118,8 @@ export interface Job {
   id: string
   userId: string | null
   apiKeyId: string | null
+  /** API key 擁有者；後製用量依擁有者合計（避免多建金鑰放大額度）。 */
+  usageOwnerId?: string | null
   status: 'queued' | 'running' | 'done' | 'failed'
   audioKey: string
   filename: string
@@ -142,6 +144,7 @@ export interface Job {
 export async function createJob(params: {
   userId: string | null
   apiKeyId: string | null
+  usageOwnerId?: string | null
   audioKey: string
   filename: string
   mimeType: string
@@ -155,6 +158,7 @@ export async function createJob(params: {
     id,
     userId: params.userId,
     apiKeyId: params.apiKeyId,
+    usageOwnerId: params.usageOwnerId ?? null,
     status: 'queued',
     audioKey: params.audioKey,
     filename: params.filename,
@@ -247,6 +251,11 @@ export async function listJobsForApiKey(apiKeyId: string, limit = 50): Promise<J
 }
 
 // ── API key usage tracking (for tier-based limits) ─────────────────────────
+
+/** 後製用量依 API key 擁有者合計時使用的計量 ID。 */
+export function ownerUsageId(ownerId: string): string {
+  return `owner:${ownerId}`
+}
 
 export async function getApiKeyUsage(apiKeyId: string): Promise<{ usedSec: number; limitSec: number }> {
   const key = apiKeyUsageKey(apiKeyId, monthKey())

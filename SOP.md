@@ -30,7 +30,7 @@ GOAL AC-009 機密掃描指令（`sk_l[i]ve_`、`eyJhbGc[i]Oi` 與原樣式比�
 git grep -n -I -E "(sk-(proj-)?[A-Za-z0-9_-]{24,}|sk_l[i]ve_|AIza[0-9A-Za-z_-]{30,}|eyJhbGc[i]Oi)" -- . ':!pnpm-lock.yaml' ':!package-lock.json'
 ```
 
-AC 對應測試：`pnpm test -- ci-config`（AC-001）、`parser`（AC-002）、`tts-provider`（AC-003）、`audiobook.integration`（AC-004）、`billing`（AC-005）、`lexicon`（AC-006）、`access-control`（AC-007）、`tier-guard`（AC-008）、`docs-consistency`（AC-009）。
+AC 對應測試：`pnpm test -- ci-config`（AC-001）、`parser`（AC-002）、`tts-provider`（AC-003）、`audiobook.integration`（AC-004）、`billing`（AC-005）、`lexicon`（AC-006）、`access-control`（AC-007）、`tier-guard`（AC-008）、`docs-consistency`（AC-009）；審查後回歸測試：`security-review`、`review-fixes`、`newebpay`。
 
 ## M1 驗證紀錄（2026-11-16，乾淨 clone `feat/m1` @ `3266864`；本機 Node 26.13，GHA 以 Node 20 為準）
 

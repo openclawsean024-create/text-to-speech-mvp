@@ -12,7 +12,10 @@
  */
 
 import { getClerkConfigured, safeAuth } from '@/lib/auth-helper'
-import { extractBearer, findApiKey, type Tier } from '@/lib/api-keys'
+import { extractBearer, findApiKey, type ApiKeyRecord, type Tier } from '@/lib/api-keys'
+import { getEffectiveTier } from '@/lib/subscriptions'
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const planConfig = require('./billing/plan-config') as { planRank(id: string): number }
 
 export const DEMO_USER_ID = 'demo-user-001'
 
@@ -33,6 +36,16 @@ interface HeaderCarrier {
   headers: { get(name: string): string | null }
 }
 
+/**
+ * demo mode（未設定 Clerk 時所有訪客共用 demo 使用者）只允許在非正式環境使用。
+ * 正式環境（NODE_ENV 或 VERCEL_ENV 為 production）若 Clerk 設定缺漏，一律視為匿名（fail closed），
+ * 除非明確設定 ALLOW_DEMO_MODE=1（例如本機 `pnpm start` 試跑）。
+ */
+export function isDemoModeAllowed(): boolean {
+  if (process.env.ALLOW_DEMO_MODE === '1') return true
+  return process.env.NODE_ENV !== 'production' && process.env.VERCEL_ENV !== 'production'
+}
+
 export async function resolveIdentity(req?: HeaderCarrier | null, opts: ResolveOptions = {}): Promise<Identity> {
   const { allowApiKey = false, allowDemo = true } = opts
 
@@ -45,7 +58,7 @@ export async function resolveIdentity(req?: HeaderCarrier | null, opts: ResolveO
         kind: 'apiKey',
         apiKeyId: record.id,
         ownerId: record.ownerId,
-        tier: record.tier,
+        tier: await effectiveApiKeyTier(record),
         hashedKey: record.hashedKey,
       }
     }
@@ -57,8 +70,21 @@ export async function resolveIdentity(req?: HeaderCarrier | null, opts: ResolveO
     return { kind: 'anonymous', reason: 'not-signed-in' }
   }
 
-  if (allowDemo) return { kind: 'demo', userId: DEMO_USER_ID }
+  if (allowDemo && isDemoModeAllowed()) return { kind: 'demo', userId: DEMO_USER_ID }
   return { kind: 'anonymous', reason: 'demo-not-allowed' }
+}
+
+/**
+ * API key 實際可用的等級：金鑰建立時核定的 tier 與擁有者「目前」有效訂閱取較低者。
+ * 訂閱到期或降級後，舊金鑰不能繼續使用較高方案。
+ */
+export async function effectiveApiKeyTier(record: Pick<ApiKeyRecord, 'tier' | 'ownerId'>): Promise<Tier> {
+  const ownerTier = (await getEffectiveTier(record.ownerId)) as Tier
+  if (ownerTier === record.tier) return record.tier
+  const keyRank = planConfig.planRank(record.tier)
+  const ownerRank = planConfig.planRank(ownerTier)
+  if (keyRank < 0 || ownerRank < 0) return 'free'
+  return keyRank <= ownerRank ? record.tier : ownerTier
 }
 
 /** 計量與資料歸屬用的使用者 ID；匿名回傳 null。 */

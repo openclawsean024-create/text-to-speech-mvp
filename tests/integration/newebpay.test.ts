@@ -37,14 +37,24 @@ const SENSITIVE = {
   IP: '198.51.100.23',
 }
 
-function encryptedNotify(fields: Record<string, string | number>) {
-  const params: Record<string, string | number> = { ...fields }
-  const checkValue = newebpay.checkValue(params, FAKE_HASH_KEY, FAKE_HASH_IV)
-  const query = Object.entries({ ...params, CheckValue: checkValue })
-    .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
-    .join('&')
-  return newebpay.aesEncrypt(query, FAKE_HASH_KEY, FAKE_HASH_IV)
+/** 依 NewebPay MPG 2.0（RespondType=JSON）格式產生 NotifyURL 內容。 */
+function notifyPayload(result: Record<string, string | number>, status: string | null = 'SUCCESS') {
+  // status 為 null 時，解密內容不帶 Status 欄位
+  const data: Record<string, unknown> = { Message: '授權成功', Result: { MerchantID: 'MS-TEST-000000', TradeNo: 'T0001', PaymentType: 'CREDIT', ...result } }
+  if (status !== null) data.Status = status
+  const TradeInfo = newebpay.aesEncrypt(JSON.stringify(data), FAKE_HASH_KEY, FAKE_HASH_IV)
+  return { Status: 'SUCCESS', MerchantID: 'MS-TEST-000000', Version: '2.0', TradeInfo, TradeSha: newebpay.tradeSha(TradeInfo, FAKE_HASH_KEY, FAKE_HASH_IV) }
 }
+
+/** 以使用者身分建立 creator 結帳（測試價格 456），回傳伺服器端訂單號。 */
+async function checkoutAs(userId: string, tier = 'creator') {
+  signInAs(userId)
+  const res = await checkoutPost(jsonRequest('/api/billing/checkout', { tier }))
+  expect(res.status).toBe(200)
+  return (await res.json()) as { merchant_order_no: string; amount: number; fields: Record<string, string> }
+}
+
+const notify = (payload: Record<string, unknown>) => notifyPost(jsonRequest('/api/webhook/newebpay', payload))
 
 function captureLogs() {
   const calls: string[] = []
@@ -61,81 +71,113 @@ function captureLogs() {
 describe('NewebPay 安全（FR-017；GOAL 範圍：僅測試模式、不寫死價格）', () => {
   it('FR-017 通知處理不把解密後的完整交易（含個資）寫進 log', async () => {
     useFakeMerchant()
+    useTestPrices()
     const userId = uniqueUser('payer')
+    const order = await checkoutAs(userId)
     const logs = captureLogs()
 
-    const tradeInfo = encryptedNotify({
-      Status: 'SUCCESS',
-      MerchantOrderNo: 'HTS-TEST-0001',
-      Amt: 100,
-      ProdCode: 'CREATOR',
-      USERID: userId,
-      PaymentMethod: 'CREDIT',
-      ...SENSITIVE,
-    })
-    const res = await notifyPost(jsonRequest('/api/webhook/newebpay', { TradeInfo: tradeInfo, Status: 'SUCCESS' }))
+    const res = await notify(notifyPayload({ MerchantOrderNo: order.merchant_order_no, Amt: 456, ...SENSITIVE }))
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('OK')
-
-    // 訂閱確實被更新（代表有走完解密與驗章流程）
     expect((await getUserSubscription(userId))?.tier).toBe('creator')
 
     const all = logs.join('\n')
-    expect(all).toContain('HTS-TEST-0001') // 訂單號可記錄，供對帳
-    for (const value of Object.values(SENSITIVE)) {
-      expect(all, `log 不得包含 ${value}`).not.toContain(value)
-    }
+    expect(all).toContain(order.merchant_order_no) // 訂單號可記錄，供對帳
+    for (const value of Object.values(SENSITIVE)) expect(all, `log 不得包含 ${value}`).not.toContain(value)
     expect(all).not.toContain(userId)
-    expect(all).not.toContain('CheckValue')
     expect(all).not.toContain('Decrypted')
   })
 
-  it('FR-017 無法判斷方案時的警告也不輸出整筆交易', async () => {
+  it('FR-017 伺服器端不存在的訂單被拒，log 不含個資', async () => {
     useFakeMerchant()
+    useTestPrices()
     const logs = captureLogs()
-    const tradeInfo = encryptedNotify({
-      Status: 'SUCCESS',
-      MerchantOrderNo: 'HTS-TEST-0002',
-      Amt: 100,
-      ProdCode: 'UNKNOWN',
-      USERID: uniqueUser('payer'),
-      ...SENSITIVE,
-    })
-    const res = await notifyPost(jsonRequest('/api/webhook/newebpay', { TradeInfo: tradeInfo }))
+    const res = await notify(notifyPayload({ MerchantOrderNo: 'HTS-UNKNOWN', Amt: 456, ...SENSITIVE }))
     expect(res.status).toBe(400)
-    const all = logs.join('\n')
-    for (const value of Object.values(SENSITIVE)) expect(all).not.toContain(value)
+    for (const value of Object.values(SENSITIVE)) expect(logs.join('\n')).not.toContain(value)
   })
 
-  it('FR-017 簽章不符的通知被拒，且不升級訂閱', async () => {
+  it('FR-017 TradeSha 不符或缺少即拒絕；解密失敗與驗章失敗回應相同（無 padding oracle）', async () => {
     useFakeMerchant()
+    useTestPrices()
     captureLogs()
     const userId = uniqueUser('forged')
-    const forged = newebpay.aesEncrypt(
-      `Status=SUCCESS&MerchantOrderNo=HTS-FORGED&Amt=1&ProdCode=BUSINESS&USERID=${userId}&CheckValue=0000`,
-      FAKE_HASH_KEY,
-      FAKE_HASH_IV,
-    )
-    const res = await notifyPost(jsonRequest('/api/webhook/newebpay', { TradeInfo: forged }))
+    const order = await checkoutAs(userId)
+    signInAs(uniqueUser('other'))
+
+    const good = notifyPayload({ MerchantOrderNo: order.merchant_order_no, Amt: 456 })
+    const badSha = await notify({ ...good, TradeSha: '0'.repeat(64) })
+    const noSha = await notify({ TradeInfo: good.TradeInfo })
+    // 有效 TradeSha、但內容無法解密（亂碼密文）
+    const garbage = 'ab'.repeat(32)
+    const badCipher = await notify({ TradeInfo: garbage, TradeSha: newebpay.tradeSha(garbage, FAKE_HASH_KEY, FAKE_HASH_IV) })
+    for (const res of [badSha, noSha, badCipher]) {
+      expect(res.status).toBe(400)
+      expect(await res.text()).toBe('INVALID')
+    }
+    expect(await getUserSubscription(userId)).toBeNull()
+  })
+
+  it('FR-017 結帳表單拿到的 TradeInfo/TradeSha 不能拿來當付款成功通知', async () => {
+    useFakeMerchant()
+    useTestPrices()
+    captureLogs()
+    const userId = uniqueUser('replay-checkout')
+    const order = await checkoutAs(userId)
+    const res = await notify({ TradeInfo: order.fields.TradeInfo, TradeSha: order.fields.TradeSha })
     expect(res.status).toBe(400)
     expect(await getUserSubscription(userId)).toBeNull()
   })
 
-  it('FR-017 已設定價格時，通知金額與方案設定不符就不升級', async () => {
+  it('FR-017 內層沒有 Status 或非 SUCCESS 時不升級（不採信外層 Status）', async () => {
+    useFakeMerchant()
+    useTestPrices()
+    captureLogs()
+    const userId = uniqueUser('nostatus')
+    const order = await checkoutAs(userId)
+    expect((await notify(notifyPayload({ MerchantOrderNo: order.merchant_order_no, Amt: 456 }, null))).status).toBe(200)
+    expect((await notify(notifyPayload({ MerchantOrderNo: order.merchant_order_no, Amt: 456 }, 'FAILED'))).status).toBe(200)
+    expect(await getUserSubscription(userId)).toBeNull()
+  })
+
+  it('FR-017 通知金額或商店代號與訂單不符就不升級', async () => {
     useFakeMerchant()
     useTestPrices()
     captureLogs()
     const userId = uniqueUser('underpay')
-    const tradeInfo = encryptedNotify({
-      Status: 'SUCCESS',
-      MerchantOrderNo: 'HTS-TEST-0003',
-      Amt: 1,
-      ProdCode: 'CREATOR',
-      USERID: userId,
-    })
-    const res = await notifyPost(jsonRequest('/api/webhook/newebpay', { TradeInfo: tradeInfo }))
-    expect(res.status).toBe(400)
+    const order = await checkoutAs(userId)
+    expect((await notify(notifyPayload({ MerchantOrderNo: order.merchant_order_no, Amt: 1 }))).status).toBe(400)
+    expect((await notify(notifyPayload({ MerchantOrderNo: order.merchant_order_no, Amt: 456, MerchantID: 'MS-OTHER' }))).status).toBe(400)
     expect(await getUserSubscription(userId)).toBeNull()
+  })
+
+  it('FR-017 同一筆通知重送只處理一次，不會延長訂閱', async () => {
+    useFakeMerchant()
+    useTestPrices()
+    captureLogs()
+    const userId = uniqueUser('replay')
+    const order = await checkoutAs(userId)
+    const payload = notifyPayload({ MerchantOrderNo: order.merchant_order_no, Amt: 456 })
+    expect(await (await notify(payload)).text()).toBe('OK')
+    const first = await getUserSubscription(userId)
+    await new Promise((r) => setTimeout(r, 5))
+    expect(await (await notify(payload)).text()).toBe('OK')
+    const second = await getUserSubscription(userId)
+    expect(second?.startedAt).toBe(first?.startedAt)
+    expect(second?.expiresAt).toBe(first?.expiresAt)
+  })
+
+  it('FR-017 Email 不合法（含 & 等參數注入字元）時拒絕結帳', async () => {
+    useFakeMerchant()
+    useTestPrices()
+    signInAs(uniqueUser('buyer'))
+    const res = await checkoutPost(jsonRequest('/api/billing/checkout', { tier: 'creator', email: 'a@b.co&Amt=1' }))
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe('BAD_EMAIL')
+    const ok = await checkoutPost(jsonRequest('/api/billing/checkout', { tier: 'creator', email: 'buyer+tag@example.com' }))
+    const decrypted = newebpay.aesDecrypt((await ok.json()).fields.TradeInfo, FAKE_HASH_KEY, FAKE_HASH_IV)
+    expect(decrypted).toContain('Email=buyer%2Btag%40example.com')
+    expect(decrypted.match(/(^|&)Amt=/g)).toHaveLength(1)
   })
 
   it('FR-017 M1 只能用測試模式：端點固定為 ccore（即使 NODE_ENV=production），正式模式直接拋錯', () => {

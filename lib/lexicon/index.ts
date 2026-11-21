@@ -34,6 +34,10 @@ export interface ResolvedEntry extends LexiconEntry {
 export const LEXICON_KEY_PREFIX = 'lexicon:'
 export const MAX_TERM_LENGTH = 50
 export const MAX_REPLACEMENT_LENGTH = 100
+/**
+ * 替代讀法長度上限 = 原詞長度 × 此倍數（計費以原文計，限制放大倍數避免用詞庫把短文放大成大量合成）。
+ */
+export const MAX_EXPANSION_RATIO = 4
 const LEXICON_TTL_SEC = 365 * 86400
 
 const lexiconKey = (userId: string) => `${LEXICON_KEY_PREFIX}${userId}`
@@ -58,6 +62,9 @@ export function normalizeEntry(raw: unknown): LexiconEntry {
   if (!replacement) throw new LexiconValidationError(`「${term}」缺少 replacement（替代讀法）`)
   if (term.length > MAX_TERM_LENGTH) throw new LexiconValidationError(`原詞最多 ${MAX_TERM_LENGTH} 字`)
   if (replacement.length > MAX_REPLACEMENT_LENGTH) throw new LexiconValidationError(`替代讀法最多 ${MAX_REPLACEMENT_LENGTH} 字`)
+  if (replacement.length > term.length * MAX_EXPANSION_RATIO) {
+    throw new LexiconValidationError(`「${term}」的替代讀法最多 ${term.length * MAX_EXPANSION_RATIO} 字（原詞長度的 ${MAX_EXPANSION_RATIO} 倍）`)
+  }
   if (/[<>&]/.test(term + replacement)) throw new LexiconValidationError('詞條不可包含 < > & 字元')
   const entry: LexiconEntry = { term, replacement }
   const pinyin = clean(r.pinyin)
