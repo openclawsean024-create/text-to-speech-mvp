@@ -1,104 +1,80 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { decryptNotify, verifyNotify, resolveTierFromTrade } from '@/lib/newebpay'
-import { storeUserSubscription } from '@/lib/subscriptions'
+import { verifyAndParseNotify, summarizeTradeForLog, getMerchantId } from '@/lib/newebpay'
+import { getPendingOrder, markOrderPaid } from '@/lib/billing/orders'
+import { storeUserSubscription, type Subscription } from '@/lib/subscriptions'
 
 export const dynamic = 'force-dynamic'
 
 /**
- * NewebPay NotifyURL handler.
+ * NewebPay NotifyURL handler（M1：只限測試模式）。
  *
- * NewebPay POSTs to this URL with:
- *   - Status:  Status of the transaction
- *   - TradeInfo:  AES-encrypted query string
+ * 1. 以 TradeSha 驗證 TradeInfo，通過後才解密（TradeSha 不符與解密失敗回同一個錯誤，不提供 padding oracle）。
+ * 2. 只有解密內容中的 Status === 'SUCCESS' 才處理；外層表單的 Status 不採信。
+ * 3. 只接受結帳時存在伺服器端的訂單，且商店代號、金額相符；升級對象與方案取自訂單，不取自通知內容。
+ * 4. 同一訂單只處理一次（重送或重放回 OK 但不再延長訂閱）。
  *
- * On SUCCESS:
- *   - Decrypt TradeInfo
- *   - Verify CheckValue
- *   - Determine tier from ProdCode or amount
- *   - Upgrade user subscription
- *   - Return "OK" (NewebPay requires plain text response, not JSON)
+ * Log 規則：只記錄 summarizeTradeForLog() 的狀態／訂單號／金額，不輸出解密內容或使用者 ID。
  */
+const INVALID = () => new NextResponse('INVALID', { status: 400 })
+
 export async function POST(req: NextRequest) {
   try {
-    // NewebPay posts as form-urlencoded
     const ct = req.headers.get('content-type') || ''
     let tradeInfoHex = ''
-    let status = ''
-
+    let sha = ''
     if (ct.includes('application/x-www-form-urlencoded') || ct.includes('multipart/form-data')) {
       const formData = await req.formData()
       tradeInfoHex = String(formData.get('TradeInfo') || '')
-      status = String(formData.get('Status') || '')
+      sha = String(formData.get('TradeSha') || '')
     } else {
       const body = await req.json().catch(() => ({}))
-      tradeInfoHex = body.TradeInfo || body.tradeInfo || ''
-      status = body.Status || body.status || ''
+      tradeInfoHex = String(body.TradeInfo || '')
+      sha = String(body.TradeSha || '')
     }
 
-    if (!tradeInfoHex) {
-      console.warn('[newebpay] No TradeInfo in payload')
-      return new NextResponse('NO_TRADE_INFO', { status: 400 })
+    const trade = verifyAndParseNotify(tradeInfoHex, sha)
+    if (!trade) {
+      console.warn('[newebpay] Notify rejected: invalid TradeInfo/TradeSha')
+      return INVALID()
     }
 
-    let decrypted: any
-    try {
-      decrypted = decryptNotify(tradeInfoHex)
-    } catch (err) {
-      console.error('[newebpay] Decrypt failed:', err)
-      return new NextResponse('DECRYPT_FAIL', { status: 400 })
-    }
+    const summary = summarizeTradeForLog(trade)
+    console.log('[newebpay] Notify received:', JSON.stringify(summary))
 
-    // Verify CheckValue signature
-    if (!verifyNotify(decrypted)) {
-      console.warn('[newebpay] CheckValue mismatch')
-      return new NextResponse('INVALID_SIGNATURE', { status: 400 })
-    }
-
-    console.log('[newebpay] Decrypted:', JSON.stringify(decrypted))
-
-    // Only process successful payments
-    const tradeStatus = decrypted.Status || status
-    if (tradeStatus && tradeStatus !== 'SUCCESS') {
-      console.log(`[newebpay] Non-success status: ${tradeStatus}`)
-      // NewebPay expects a plain text "OK" or error code; we'll return OK so it doesn't retry
+    if (trade.status !== 'SUCCESS') {
+      console.log(`[newebpay] Non-success status for order=${summary.orderNo}`)
       return new NextResponse('OK')
     }
 
-    const tier = resolveTierFromTrade(decrypted)
-    if (!tier) {
-      console.warn('[newebpay] Could not resolve tier from trade:', decrypted)
-      return new NextResponse('UNKNOWN_TIER', { status: 400 })
+    const order = await getPendingOrder(trade.orderNo)
+    if (!order || trade.merchantId !== getMerchantId() || trade.amount !== order.amount) {
+      console.warn(`[newebpay] Notify does not match a pending order: order=${summary.orderNo}`)
+      return new NextResponse('INVALID_ORDER', { status: 400 })
     }
 
-    const userId = decrypted.USERID || ''
-    if (!userId) {
-      console.warn('[newebpay] No USERID in decrypted payload')
-      return new NextResponse('NO_USER_ID', { status: 400 })
+    if (!(await markOrderPaid(order.orderNo))) {
+      console.log(`[newebpay] Duplicate notify ignored: order=${summary.orderNo}`)
+      return new NextResponse('OK')
     }
 
-    const amt = Number(decrypted.Amt || 0)
-    await storeUserSubscription(userId, tier, {
-      paymentMethod: decrypted.PaymentMethod || 'unknown',
-      lastOrderNo: decrypted.MerchantOrderNo || '',
-      totalPaid: amt,
+    await storeUserSubscription(order.userId, order.tier as Subscription['tier'], {
+      paymentMethod: trade.paymentType,
+      lastOrderNo: order.orderNo,
+      totalPaid: order.amount,
       autoRenew: false,
     })
-
-    console.log(`[newebpay] Upgraded ${userId} → ${tier} (NT$${amt})`)
-
-    // NewebPay expects plain text "OK" or "SUCCESS" response
+    console.log(`[newebpay] Subscription updated: order=${summary.orderNo} tier=${order.tier}`)
     return new NextResponse('OK')
   } catch (err: unknown) {
-    console.error('[newebpay] Webhook error:', err)
+    console.error('[newebpay] Webhook error:', err instanceof Error ? err.message : 'unknown error')
     return new NextResponse('INTERNAL_ERROR', { status: 500 })
   }
 }
 
 export async function GET() {
-  // NewebPay may use GET for testing
   return NextResponse.json({
     ok: true,
     handler: 'NewebPay NotifyURL',
-    description: 'POST TradeInfo (AES-CBC encrypted with HashKey/HashIV) here. Returns "OK" on success.',
+    description: 'POST TradeInfo + TradeSha here (test mode only in M1). Returns "OK" on success.',
   })
 }

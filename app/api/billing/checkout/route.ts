@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { createCheckout, NEWEBPAY_TIERS } from '@/lib/newebpay'
+import { createPendingOrder } from '@/lib/billing/orders'
 
 export const dynamic = 'force-dynamic'
 
@@ -33,7 +34,13 @@ export async function POST(req: NextRequest) {
     const checkout = createCheckout({
       tier: body.tier,
       userId,
-      email: body.email,
+      email: typeof body.email === 'string' ? body.email : undefined,
+    })
+    await createPendingOrder({
+      orderNo: checkout.merchant_order_no,
+      userId,
+      tier: checkout.tier,
+      amount: checkout.amount,
     })
     return NextResponse.json({
       ok: true,
@@ -48,15 +55,28 @@ export async function POST(req: NextRequest) {
     })
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Unknown error'
+    if ((err as { code?: string })?.code === 'BAD_EMAIL') {
+      return NextResponse.json({ error: msg, code: 'BAD_EMAIL' }, { status: 400 })
+    }
+    if ((err as { code?: string })?.code === 'PRICE_NOT_CONFIGURED') {
+      return NextResponse.json({ error: msg, code: 'PRICE_NOT_CONFIGURED' }, { status: 503 })
+    }
     return NextResponse.json({ error: msg, code: 'CHECKOUT_FAIL' }, { status: 500 })
   }
 }
 
 export async function GET() {
+  const tiers = Object.fromEntries(
+    Object.entries(NEWEBPAY_TIERS).map(([id, t]) => [
+      id,
+      { code: t.code, name: t.name, tier: t.tier, amount: t.amount, price_configured: t.amount !== null },
+    ]),
+  )
   return NextResponse.json({
     ok: true,
-    tiers: NEWEBPAY_TIERS,
-    note: 'POST {tier: "personal|creator|business"} to create a NewebPay checkout session.',
+    mode: 'test',
+    tiers,
+    note: 'POST {tier: "personal|creator|business"} to create a NewebPay checkout session (test mode only in M1). amount=null 表示價格尚未決定，無法結帳。',
   })
 }
 
